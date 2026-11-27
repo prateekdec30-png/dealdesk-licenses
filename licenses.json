@@ -4,6 +4,11 @@
       "plan": "1month",
       "expiry": "2026-12-03",
       "status": "active"
+    },
+    "3RPF7KXPHF34": {
+      "plan": "yearly",
+      "expiry": "2099-12-31",
+      "status": "active"
     }
   }
 }
