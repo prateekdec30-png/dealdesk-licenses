@@ -1,29 +1,45 @@
 #!/usr/bin/env python3
 """
-Fetches current NSE F&O lot sizes and writes nse_lot_sizes.json, in the shape
-DealDesk's browser-side code expects. Runs on a schedule via
-.github/workflows/refresh-nse-lots.yml.
+Fetches current (and upcoming) NSE F&O lot sizes and writes nse_lot_sizes.json,
+which DealDesk's "Fetch Latest" button reads via raw.githubusercontent.com.
+Runs on a schedule via .github/workflows/refresh-nse-lots.yml, on GitHub's own
+servers -- not inside anyone's browser, so dhan.co/nseindia.com's cross-origin
+and anti-bot blocks (which stop DealDesk fetching this directly) don't apply.
 
-NSE's own site (nseindia.com / nsearchives.nseindia.com) blocks requests from
-cloud/datacenter IP ranges, GitHub Actions runners included — confirmed by a
-real run here that got HTTP 403. So this pulls from Fyers' public Symbol
-Master JSON instead (https://public.fyers.in/sym_details/NSE_FO_sym_master.json),
-a file Fyers publishes specifically for third-party API consumers, with one
-entry per live F&O contract including its lot size and expiry.
+Source: Fyers' public Symbol Master JSON
+(https://public.fyers.in/sym_details/NSE_FO_sym_master.json), a file Fyers
+publishes for third-party API consumers -- one entry per live F&O contract.
+NSE's own site (nseindia.com / nsearchives.nseindia.com) was tried first and
+confirmed, via a real run here, to flat-out block GitHub Actions' IP range
+(HTTP 403) -- a known anti-scraping measure against cloud/datacenter IPs that
+no amount of header-tweaking gets around.
 
-*** PROBE MODE ***
-This first version only fetches the file and prints its real shape (a sample
-key and value) so the actual field names can be confirmed before any parsing
-logic is written against them — the field names reported by web search were
-not fully confirmed, and this data feeds real brokerage calculations, so it's
-not worth guessing.
+Confirmed (via a live debug run) real field names on each entry:
+  underSym     -- underlying symbol, e.g. "BANKNIFTY"
+  minLotSize   -- lot size, e.g. 30
+  expiryDate   -- contract's expiry, unix seconds
+  optType      -- "XX" for a futures contract, "CE"/"PE" for an option leg
+  tradeStatus  -- 1 if currently tradable
+  exchangeName -- "NSE"
+
+Each underlying typically has one futures entry per live serial month (index
+futures: current + next couple; stock futures: usually just the current
+month), each with its own lot size -- which is exactly how NSE pre-announces
+a lot-size change before it takes effect (the "27 scripts changing with the
+Jan 2027 series" case). Keeping every dated entry per symbol (not collapsing
+to one number) means DealDesk can show which lot size is active right now
+AND flag that a different one is coming, instead of only being caught out by
+surprise when the new month's contracts suddenly start trading at the new
+number.
 """
 import json
 import sys
+from datetime import datetime, timezone
 
 import requests
 
 FYERS_NSE_FO_URL = "https://public.fyers.in/sym_details/NSE_FO_sym_master.json"
+OUT_PATH = "nse_lot_sizes.json"
 
 HEADERS = {
     "User-Agent": (
@@ -34,17 +50,79 @@ HEADERS = {
 }
 
 
-def main():
+def fetch_master():
     resp = requests.get(FYERS_NSE_FO_URL, headers=HEADERS, timeout=60)
     resp.raise_for_status()
-    data = resp.json()
-    print(f"DEBUG: top-level type={type(data).__name__}, entry count={len(data)}")
-    if isinstance(data, dict):
-        sample_keys = list(data.keys())[:5]
-        print("DEBUG: sample keys:", sample_keys)
-        for k in sample_keys[:2]:
-            print(f"DEBUG: entry for {k}:")
-            print(json.dumps(data[k], indent=2))
+    return resp.json()
+
+
+def main():
+    data = fetch_master()
+    if not isinstance(data, dict) or len(data) < 1000:
+        raise RuntimeError(f"Symbol master looks wrong: type={type(data).__name__}, "
+                            f"len={len(data) if hasattr(data, '__len__') else 'n/a'}")
+
+    # symbol -> list of (expiryDate:int, lotSize:int), one per live serial month
+    by_symbol = {}
+    source_last_update = None
+    for entry in data.values():
+        if entry.get("exchangeName") != "NSE":
+            continue
+        if entry.get("optType") != "XX":  # skip option legs, keep futures only
+            continue
+        if entry.get("tradeStatus") != 1:
+            continue
+        sym = str(entry.get("underSym") or "").strip().upper()
+        lot = entry.get("minLotSize")
+        expiry = entry.get("expiryDate")
+        if not sym or not lot or not expiry:
+            continue
+        try:
+            lot = int(lot)
+            expiry = int(expiry)
+        except (TypeError, ValueError):
+            continue
+        if lot <= 0:
+            continue
+        by_symbol.setdefault(sym, []).append((expiry, lot))
+        lu = entry.get("lastUpdate")
+        if lu and (source_last_update is None or lu > source_last_update):
+            source_last_update = lu
+
+    if len(by_symbol) < 50:
+        raise RuntimeError(f"Only found {len(by_symbol)} symbols with a futures "
+                            f"contract -- expected 100+, something's off upstream")
+
+    current = []
+    upcoming = []
+    for sym, pairs in by_symbol.items():
+        pairs.sort(key=lambda p: p[0])  # ascending by expiry
+        near_lot = pairs[0][1]
+        current.append([sym, near_lot])
+        far_lot = pairs[-1][1]
+        if far_lot != near_lot:
+            change_date = datetime.fromtimestamp(pairs[-1][0], tz=timezone.utc).strftime("%Y-%m-%d")
+            upcoming.append([sym, far_lot, change_date])
+
+    current.sort(key=lambda x: x[0])
+    upcoming.sort(key=lambda x: x[0])
+
+    out = {
+        "capturedAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "source": FYERS_NSE_FO_URL,
+        "sourceLastUpdate": source_last_update,
+        "current": current,
+        "upcoming": upcoming,
+    }
+
+    with open(OUT_PATH, "w") as f:
+        json.dump(out, f, indent=2)
+        f.write("\n")
+
+    print(f"Wrote {OUT_PATH}: {len(current)} symbols, {len(upcoming)} with a "
+          f"lot-size change scheduled for a later expiry.")
+    if upcoming:
+        print("Upcoming changes:", upcoming[:10], "..." if len(upcoming) > 10 else "")
 
 
 if __name__ == "__main__":
