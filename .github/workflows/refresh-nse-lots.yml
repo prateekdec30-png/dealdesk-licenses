@@ -26,6 +26,10 @@ jobs:
 
       - name: Commit if changed
         run: |
+          if [ ! -f nse_lot_sizes.json ]; then
+            echo "nse_lot_sizes.json wasn't written this run — nothing to commit (probe/debug run?)."
+            exit 0
+          fi
           git config user.name "dealdesk-data-bot"
           git config user.email "actions@users.noreply.github.com"
           git add nse_lot_sizes.json
