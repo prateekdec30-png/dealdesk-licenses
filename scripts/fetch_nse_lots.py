@@ -50,6 +50,10 @@ HEADERS = {
 }
 
 
+def iso_day(unix_seconds):
+    return datetime.fromtimestamp(unix_seconds, tz=timezone.utc).strftime("%Y-%m-%d")
+
+
 def fetch_master():
     resp = requests.get(FYERS_NSE_FO_URL, headers=HEADERS, timeout=60)
     resp.raise_for_status()
@@ -94,35 +98,43 @@ def main():
                             f"contract -- expected 100+, something's off upstream")
 
     current = []
-    upcoming = []
+    later_series = []
     for sym, pairs in by_symbol.items():
         pairs.sort(key=lambda p: p[0])  # ascending by expiry
         near_lot = pairs[0][1]
         current.append([sym, near_lot])
-        far_lot = pairs[-1][1]
-        if far_lot != near_lot:
-            change_date = datetime.fromtimestamp(pairs[-1][0], tz=timezone.utc).strftime("%Y-%m-%d")
-            upcoming.append([sym, far_lot, change_date])
+        # The first contract month whose lot size differs from the nearest one, and the last month
+        # still on the old size. These are contract EXPIRY dates, not the date a new size starts
+        # applying to trades -- the exchange file doesn't state one -- so DealDesk only shows them
+        # and leaves the start date to the user.
+        for i, (expiry, lot) in enumerate(pairs):
+            if lot != near_lot:
+                later_series.append([sym, near_lot, lot, iso_day(expiry), iso_day(pairs[i - 1][0])])
+                break
 
     current.sort(key=lambda x: x[0])
-    upcoming.sort(key=lambda x: x[0])
+    later_series.sort(key=lambda x: x[0])
+    contract_months = sorted({iso_day(e) for pairs in by_symbol.values() for e, _ in pairs})
 
     out = {
         "capturedAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "source": FYERS_NSE_FO_URL,
         "sourceLastUpdate": source_last_update,
         "current": current,
-        "upcoming": upcoming,
+        "contractExpiries": contract_months,
+        # [symbol, lotNow, lotNew, firstExpiryOnNewLot, lastExpiryOnOldLot]
+        "laterSeries": later_series,
+        # Kept empty on purpose: an earlier DealDesk build treated these dates as the day a new lot
+        # size starts, but they were contract expiry dates.
+        "upcoming": [],
     }
 
     with open(OUT_PATH, "w") as f:
         json.dump(out, f, indent=2)
         f.write("\n")
 
-    print(f"Wrote {OUT_PATH}: {len(current)} symbols, {len(upcoming)} with a "
-          f"lot-size change scheduled for a later expiry.")
-    if upcoming:
-        print("Upcoming changes:", upcoming[:10], "..." if len(upcoming) > 10 else "")
+    print(f"Wrote {OUT_PATH}: {len(current)} symbols, {len(later_series)} with a "
+          f"different lot size in a later contract month. Expiries: {contract_months}")
 
 
 if __name__ == "__main__":
