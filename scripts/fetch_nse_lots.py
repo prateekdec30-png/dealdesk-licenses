@@ -99,6 +99,8 @@ def parse_csv(text):
 
 def main():
     text, source_url = fetch_csv_text()
+    print(f"DEBUG: fetched {len(text)} chars from {source_url}")
+    print("DEBUG: first 400 chars:\n" + text[:400])
     columns = parse_csv(text)
 
     current = {sym: lot for sym, lot in columns[0]["lots"]}
