@@ -1,0 +1,41 @@
+name: Refresh MCX lot sizes
+
+on:
+  schedule:
+    # Mondays 03:15 UTC = 08:45 IST, well before market open
+    - cron: '15 3 * * 1'
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - run: pip install requests
+
+      - name: Fetch latest MCX lot sizes
+        run: python scripts/fetch_mcx_lots.py
+
+      - name: Commit if changed
+        run: |
+          if [ ! -f mcx_lot_sizes.json ]; then
+            echo "mcx_lot_sizes.json wasn't written this run — nothing to commit."
+            exit 0
+          fi
+          git config user.name "dealdesk-data-bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add mcx_lot_sizes.json
+          if git diff --cached --quiet; then
+            echo "No change in lot sizes — nothing to commit."
+          else
+            git commit -m "Refresh MCX lot sizes $(date -u +%Y-%m-%d)"
+            git push
+          fi

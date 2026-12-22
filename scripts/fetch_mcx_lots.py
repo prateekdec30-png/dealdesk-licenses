@@ -1,21 +1,40 @@
 #!/usr/bin/env python3
 """
-*** PROBE MODE ***
-Fetches Fyers' public MCX Symbol Master JSON and prints its real shape so the
-actual field names and units can be confirmed before any parsing logic is
-written -- MCX lot sizes in DealDesk aren't plain exchange contract sizes,
-they're converted into whatever unit MT5 brokers normally quote each
-commodity's price in (Gold per 10g, Silver/Copper/Zinc per kg, Crude per
-barrel, Natural Gas per mmBtu) -- see DHAN_MCX_LOT_SIZES in DealDesk.html.
-This script must not be trusted to auto-apply anything until its numbers are
-checked against that existing, broker-verified table.
+Fetches current (and upcoming) MCX commodity lot sizes and writes
+mcx_lot_sizes.json, read by DealDesk's "Fetch Latest" button on the MCX panel
+via raw.githubusercontent.com. Same pattern as fetch_nse_lots.py -- runs on
+GitHub's own servers on a schedule, so dhan.co's browser-side CORS block
+doesn't apply.
+
+Source: Fyers' public MCX Symbol Master JSON
+(https://public.fyers.in/sym_details/MCX_COM_sym_master.json).
+
+IMPORTANT UNIT CAVEAT: MCX lot sizes in DealDesk aren't raw exchange contract
+sizes -- they're converted into whatever unit MT5 brokers quote each
+commodity's price in (Gold per 10g, Silver/Copper/Zinc/Lead/Aluminium per kg,
+Crude/Nat Gas per their exchange unit). A live debug run confirmed Fyers'
+"minLotSize" field is always 1 for MCX (the platform treats 1 lot = 1
+contract) -- useless here. Its "qtyMultiplier" field, however, was checked
+against DealDesk's existing broker-verified table for GOLD, SILVER,
+CRUDEOIL, NATURALGAS, NATGASMINI, COPPER and ZINC and matched exactly on
+every one (confirmed live, not assumed), so that's what this uses.
+
+Scope: deliberately limited to the bullion/energy/base-metals family already
+in DealDesk's table (plus their mini variants) -- the commodities this
+broker actually deals in. Fyers' feed also lists more exotic contracts
+(cardamom, cotton, electricity, steel, small gold/silver denominations,
+MCX's own index futures) that were never verified against a known-good
+number and aren't things an MT5 commodity broker in this app would trade,
+so they're left out rather than guessed at.
 """
 import json
 import sys
+from datetime import datetime, timezone
 
 import requests
 
 FYERS_MCX_URL = "https://public.fyers.in/sym_details/MCX_COM_sym_master.json"
+OUT_PATH = "mcx_lot_sizes.json"
 
 HEADERS = {
     "User-Agent": (
@@ -25,60 +44,99 @@ HEADERS = {
     "Accept": "application/json,*/*",
 }
 
-# The existing, broker-verified table in DealDesk.html -- used below purely to sanity-check
-# whatever units Fyers' feed turns out to report in, NOT written anywhere yet.
-KNOWN_GOOD = {
-    "GOLD": 100, "GOLDMINI": 10, "SILVER": 30, "SILVERMINI": 5,
-    "CRUDEOIL": 100, "CRUDEOILMINI": 10, "NATURALGAS": 1250, "NATGASMINI": 250,
-    "COPPER": 2500, "ZINC": 5000,
+# Fyers' underSym -> DealDesk's canonical symbol name (matches how DHAN_MCX_LOT_SIZES
+# and applyMcxLotSizeList spell each one in DealDesk.html). Only the core family this
+# broker trades -- see docstring above for why the rest of Fyers' MCX list is excluded.
+SYMBOL_MAP = {
+    "GOLD": "GOLD", "GOLDM": "GOLDMINI",
+    "SILVER": "SILVER", "SILVERM": "SILVERMINI",
+    "CRUDEOIL": "CRUDEOIL", "CRUDEOILM": "CRUDEOILMINI",
+    "NATURALGAS": "NATURALGAS", "NATGASMINI": "NATGASMINI",
+    "COPPER": "COPPER",
+    "ZINC": "ZINC", "ZINCMINI": "ZINCMINI",
+    "LEAD": "LEAD", "LEADMINI": "LEADMINI",
+    "ALUMINIUM": "ALUMINIUM", "ALUMINI": "ALUMINIUMMINI",
 }
 
 
-def main():
+def fetch_master():
     resp = requests.get(FYERS_MCX_URL, headers=HEADERS, timeout=60)
     resp.raise_for_status()
-    data = resp.json()
-    print(f"DEBUG: top-level type={type(data).__name__}, entry count={len(data)}")
-    if not isinstance(data, dict):
-        return
+    return resp.json()
 
-    sample_keys = list(data.keys())[:5]
-    print("DEBUG: sample keys:", sample_keys)
-    for k in sample_keys[:2]:
-        print(f"DEBUG: entry for {k}:")
-        print(json.dumps(data[k], indent=2))
 
-    # minLotSize turned out to be 1 for every MCX commodity (confirmed by a prior run) -- MCX
-    # trading platforms apparently normalize "1 lot = 1 contract" and keep the real contract size
-    # in a separate field. qtyMultiplier looked like a candidate in the sample entry above, so
-    # check that instead this time, plus print all underSym variants actually present so mini
-    # contracts (GOLDMINI etc, which came back "not found" last run) can be matched by their
-    # real underSym spelling.
-    by_symbol_qty = {}
-    all_undersyms = set()
+def main():
+    data = fetch_master()
+    if not isinstance(data, dict) or len(data) < 1000:
+        raise RuntimeError(f"Symbol master looks wrong: type={type(data).__name__}, "
+                            f"len={len(data) if hasattr(data, '__len__') else 'n/a'}")
+
+    # canonical symbol -> list of (expiryDate:int, qtyMultiplier:int)
+    by_symbol = {}
+    source_last_update = None
     for entry in data.values():
-        if entry.get("optType") != "XX":
+        if entry.get("exchangeName") != "MCX":
             continue
-        sym = str(entry.get("underSym") or "").strip().upper()
-        if not sym:
+        if entry.get("optType") != "XX":  # futures only, skip option legs
             continue
-        all_undersyms.add(sym)
-        qty = entry.get("qtyMultiplier")
-        if qty:
-            by_symbol_qty.setdefault(sym, set()).add(qty)
+        if entry.get("tradeStatus") != 1:
+            continue
+        fyers_sym = str(entry.get("underSym") or "").strip().upper()
+        canon = SYMBOL_MAP.get(fyers_sym)
+        if not canon:
+            continue
+        lot = entry.get("qtyMultiplier")
+        expiry = entry.get("expiryDate")
+        if not lot or not expiry:
+            continue
+        try:
+            lot = int(round(float(lot)))
+            expiry = int(expiry)
+        except (TypeError, ValueError):
+            continue
+        if lot <= 0:
+            continue
+        by_symbol.setdefault(canon, []).append((expiry, lot))
+        lu = entry.get("lastUpdate")
+        if lu and (source_last_update is None or lu > source_last_update):
+            source_last_update = lu
 
-    print("\nDEBUG: all distinct underSym values present (so mini-contract spelling can be found):")
-    print(sorted(all_undersyms))
+    if len(by_symbol) < 8:
+        raise RuntimeError(f"Only found {len(by_symbol)} of the expected MCX symbols "
+                            f"-- expected most of {len(set(SYMBOL_MAP.values()))}, something's off upstream")
 
-    print("\nDEBUG: distinct qtyMultiplier per underlying (futures only):")
-    for sym in sorted(by_symbol_qty):
-        print(f"  {sym}: {sorted(by_symbol_qty[sym])}")
+    current = []
+    upcoming = []
+    for sym, pairs in by_symbol.items():
+        pairs.sort(key=lambda p: p[0])
+        near_lot = pairs[0][1]
+        current.append([sym, near_lot])
+        far_lot = pairs[-1][1]
+        if far_lot != near_lot:
+            change_date = datetime.fromtimestamp(pairs[-1][0], tz=timezone.utc).strftime("%Y-%m-%d")
+            upcoming.append([sym, far_lot, change_date])
 
-    print("\nDEBUG: comparison of qtyMultiplier against DealDesk's existing broker-verified table:")
-    for sym, known_lot in KNOWN_GOOD.items():
-        fyers_vals = by_symbol_qty.get(sym)
-        match = "MATCH" if fyers_vals == {known_lot} else "DIFFERS" if fyers_vals else "NOT FOUND"
-        print(f"  {sym}: DealDesk={known_lot}  Fyers_qtyMultiplier={fyers_vals}  -> {match}")
+    current.sort(key=lambda x: x[0])
+    upcoming.sort(key=lambda x: x[0])
+
+    out = {
+        "capturedAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "source": FYERS_MCX_URL,
+        "sourceLastUpdate": source_last_update,
+        "current": current,
+        "upcoming": upcoming,
+    }
+
+    with open(OUT_PATH, "w") as f:
+        json.dump(out, f, indent=2)
+        f.write("\n")
+
+    print(f"Wrote {OUT_PATH}: {len(current)} symbols, {len(upcoming)} with a "
+          f"lot-size change scheduled for a later expiry.")
+    missing = set(SYMBOL_MAP.values()) - set(by_symbol.keys())
+    if missing:
+        print(f"Note: no live contract found for {sorted(missing)} this run (may be delisted "
+              f"or temporarily inactive) -- left untouched in DealDesk rather than guessed at.")
 
 
 if __name__ == "__main__":
