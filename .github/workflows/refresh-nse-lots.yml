@@ -1,0 +1,37 @@
+name: Refresh NSE lot sizes
+
+on:
+  schedule:
+    # Mondays 03:00 UTC = 08:30 IST, well before market open
+    - cron: '0 3 * * 1'
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - run: pip install requests
+
+      - name: Fetch latest NSE lot sizes
+        run: python scripts/fetch_nse_lots.py
+
+      - name: Commit if changed
+        run: |
+          git config user.name "dealdesk-data-bot"
+          git config user.email "actions@users.noreply.github.com"
+          if git diff --quiet -- nse_lot_sizes.json; then
+            echo "No change in lot sizes — nothing to commit."
+          else
+            git add nse_lot_sizes.json
+            git commit -m "Refresh NSE lot sizes $(date -u +%Y-%m-%d)"
+            git push
+          fi
