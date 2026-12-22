@@ -1,0 +1,68 @@
+{
+  "capturedAt": "2026-12-22T12:44:06Z",
+  "source": "https://public.fyers.in/sym_details/MCX_COM_sym_master.json",
+  "sourceLastUpdate": "2026-12-22",
+  "current": [
+    [
+      "ALUMINIUM",
+      5000
+    ],
+    [
+      "ALUMINIUMMINI",
+      1000
+    ],
+    [
+      "COPPER",
+      2500
+    ],
+    [
+      "CRUDEOIL",
+      100
+    ],
+    [
+      "CRUDEOILMINI",
+      10
+    ],
+    [
+      "GOLD",
+      100
+    ],
+    [
+      "GOLDMINI",
+      10
+    ],
+    [
+      "LEAD",
+      5000
+    ],
+    [
+      "LEADMINI",
+      1000
+    ],
+    [
+      "NATGASMINI",
+      250
+    ],
+    [
+      "NATURALGAS",
+      1250
+    ],
+    [
+      "SILVER",
+      30
+    ],
+    [
+      "SILVERMINI",
+      5
+    ],
+    [
+      "ZINC",
+      5000
+    ],
+    [
+      "ZINCMINI",
+      1000
+    ]
+  ],
+  "upcoming": []
+}
