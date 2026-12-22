@@ -37,5 +37,6 @@ jobs:
             echo "No change in lot sizes — nothing to commit."
           else
             git commit -m "Refresh NSE lot sizes $(date -u +%Y-%m-%d)"
+            git pull --rebase origin main   # the other feed may have been saved a moment ago
             git push
           fi

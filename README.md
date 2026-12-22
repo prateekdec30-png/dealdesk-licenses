@@ -12,13 +12,17 @@ Browsers can't fetch dhan.co or nseindia.com directly from inside DealDesk
 (cross-origin restrictions block it, and NSE also blocks most automated
 requests outright) — but GitHub's own servers aren't affected by either of
 those, so a scheduled Action here (`.github/workflows/refresh-nse-lots.yml`)
-fetches NSE's official "Permitted Lot Size" file every Monday morning and
+fetches Fyers' public symbol master (one entry per live contract) every Monday morning and
 republishes it as `nse_lot_sizes.json`, which DealDesk's "Fetch Latest"
 button reads directly (raw.githubusercontent.com allows cross-origin reads).
 
 No action needed most weeks — it just stays current on its own. Run it by
 hand from the Actions tab ("Refresh NSE lot sizes" → "Run workflow") if you
 want it refreshed sooner than the next Monday.
+
+`current` is the lot size of the nearest contract. `laterSeries` lists scripts whose
+size differs from a later contract month on; its dates are contract expiries, not the
+day a new size starts, so DealDesk asks the user for that date.
 
 Each DealDesk install checks this file when it opens (and every few hours
 while it stays open). If a key is missing, expired, or marked `"revoked"`,
