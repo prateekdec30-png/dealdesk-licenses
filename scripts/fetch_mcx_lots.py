@@ -48,25 +48,37 @@ def main():
         print(f"DEBUG: entry for {k}:")
         print(json.dumps(data[k], indent=2))
 
-    # Group by underSym like the NSE script does, to see what minLotSize actually reports.
-    by_symbol = {}
+    # minLotSize turned out to be 1 for every MCX commodity (confirmed by a prior run) -- MCX
+    # trading platforms apparently normalize "1 lot = 1 contract" and keep the real contract size
+    # in a separate field. qtyMultiplier looked like a candidate in the sample entry above, so
+    # check that instead this time, plus print all underSym variants actually present so mini
+    # contracts (GOLDMINI etc, which came back "not found" last run) can be matched by their
+    # real underSym spelling.
+    by_symbol_qty = {}
+    all_undersyms = set()
     for entry in data.values():
         if entry.get("optType") != "XX":
             continue
         sym = str(entry.get("underSym") or "").strip().upper()
-        lot = entry.get("minLotSize")
-        if sym and lot:
-            by_symbol.setdefault(sym, set()).add(lot)
+        if not sym:
+            continue
+        all_undersyms.add(sym)
+        qty = entry.get("qtyMultiplier")
+        if qty:
+            by_symbol_qty.setdefault(sym, set()).add(qty)
 
-    print("\nDEBUG: distinct minLotSize per underlying (futures only):")
-    for sym in sorted(by_symbol):
-        print(f"  {sym}: {sorted(by_symbol[sym])}")
+    print("\nDEBUG: all distinct underSym values present (so mini-contract spelling can be found):")
+    print(sorted(all_undersyms))
 
-    print("\nDEBUG: comparison against DealDesk's existing broker-verified table:")
+    print("\nDEBUG: distinct qtyMultiplier per underlying (futures only):")
+    for sym in sorted(by_symbol_qty):
+        print(f"  {sym}: {sorted(by_symbol_qty[sym])}")
+
+    print("\nDEBUG: comparison of qtyMultiplier against DealDesk's existing broker-verified table:")
     for sym, known_lot in KNOWN_GOOD.items():
-        fyers_lots = by_symbol.get(sym)
-        match = "MATCH" if fyers_lots == {known_lot} else "DIFFERS" if fyers_lots else "NOT FOUND"
-        print(f"  {sym}: DealDesk={known_lot}  Fyers={fyers_lots}  -> {match}")
+        fyers_vals = by_symbol_qty.get(sym)
+        match = "MATCH" if fyers_vals == {known_lot} else "DIFFERS" if fyers_vals else "NOT FOUND"
+        print(f"  {sym}: DealDesk={known_lot}  Fyers_qtyMultiplier={fyers_vals}  -> {match}")
 
 
 if __name__ == "__main__":
